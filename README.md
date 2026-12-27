@@ -53,44 +53,41 @@ Para probar el netcode con latencia simulada:
 npm run dev --workspace @lss/server -- --lag 120 --jitter 20
 ```
 
-Con **Ajustes → Mostrar FPS** el HUD muestra además snapshots/s, profundidad del buffer de
-interpolación y el error de predicción.
+Con **Ajustes → Mostrar FPS** el HUD muestra además snapshots/s, la espera de los controles y cuánto
+se corrigió la predicción.
 
-Para medir lo que se ve con dos ventanas lado a lado (demora entre pantallas y si los muñecos se
-enciman al empujarse), contra el servidor real:
+Para medir lo que ve cada pantalla (muñecos encimados, tirones, diferencia entre pantallas, golpes
+perdidos o repetidos) con el servidor y el cliente reales y un reloj simulado:
 
 ```bash
-npx tsx scripts/twoview.ts local      # o "internet" (40 ms de ida y vuelta + variación)
-TV_OLD=1 npx tsx scripts/twoview.ts   # replica el cliente anterior, para comparar
+npx tsx scripts/fightsim.ts 5 normal piso 40 2   # jugadores, red (lan|normal|mala|mixta), piso|partida, segundos, semillas
+FS_DELAY_MIN=3 npx tsx scripts/fightsim.ts 5     # prueba otro valor de NET_TUNING
 ```
 
-En Windows los timers de Node tienen ~15,6 ms de resolución; el script los reemplaza por unos
-precisos (`scripts/precise-timers.mjs`) para que los números se parezcan a los de la VM (Linux).
+`scripts/twoview.ts` y `scripts/netsim.ts` medían la red anterior (interpolación) y ya no corren.
 
-## Netcode
+## Netcode: rollback con servidor autoritativo
+
+La técnica de los juegos de pelea online, adaptada a 8 jugadores y a un servidor que decide.
 
 - **Input por tick.** El cliente corre su propio reloj a 60 Hz y manda un frame por tick
-  (izquierda/derecha sostenidos + flancos de salto/piña/patada) con número de secuencia.
-- **Un paso físico por frame.** El servidor avanza el cuerpo de cada jugador exactamente un paso
-  por frame consumido: si todavía no llegó, ese jugador espera ese tick; si se atrasó, da dos
-  pasos. Así la simulación del servidor y la predicción del cliente nunca se desfasan. Si la cola
-  de un jugador pasó un segundo entero sin bajar de 2 frames, se descarta ese colchón de más
-  (un paso doble): en una conexión estable la demora queda en ~1 frame.
-- **Predicción + reconciliación.** El muñeco propio se mueve al instante con el mismo integrador
-  que el servidor (`shared/src/sim/physics.ts`). Con cada snapshot se toma el estado confirmado
-  (`ack`), se re-simulan los frames pendientes y el residuo se corrige suavizado.
-  Medido con 120 ms de ida y vuelta + jitter: error medio 0,01 px, corrección visual máxima 0,05 px.
-- **Empuje entre jugadores predicho.** La predicción repite el empuje del servidor
-  (`resolveBodyCollisions`) contra "fantasmas" de los demás, avanzados con sus últimas teclas
-  conocidas. Antes tu muñeco atravesaba al otro en tu pantalla y cada snapshot lo corregía.
-- **Interpolación con buffer** para el resto de los jugadores (≥50 ms en el pasado, entre dos
-  snapshots reales a 60 Hz, con un reloj de servidor estimado; crece solo si la conexión tiene
-  variación). Mientras dos se empujan, al otro se lo dibuja a la distancia que dice la
-  predicción, así no se ven encimados aunque esté dibujado en el pasado.
-- **Medido** (`scripts/twoview.ts`, dos ventanas en la misma PC): lo que hace uno se ve en la otra
-  pantalla en ~75 ms (antes ~130 ms; ~127 ms con 40 ms de ida y vuelta, antes ~165 ms). Al
-  empujarse, las dos pantallas muestran la misma distancia que el servidor (antes uno se metía
-  adentro del otro).
+  (izquierda/derecha sostenidos + flancos de salto/piña/patada) con número de secuencia. El servidor
+  avanza el cuerpo de cada jugador un paso por frame consumido.
+- **Todos en el mismo instante** (`client/src/game/rollback.ts`). Cada snapshot trae el estado completo de
+  los jugadores y las teclas que ya están en cola. El cliente lo restaura en una `Sim` propia y vuelve a
+  correr los ticks que faltan: la pelea entera, no solo tu muñeco. Antes el propio iba en el presente y
+  los demás en el pasado; de ahí salían los golpes al revés y los muñecos encimados.
+- **Espera de controles.** La pantalla muestra el momento `seq - delay` (2 ticks, 33 ms; hasta 6 con mala
+  conexión, menos en red local), así casi no hay que adivinar. Se disimula: la carga de tu golpe arranca
+  apenas apretás y el pie llega justo en el impacto.
+- **Correcciones.** Si algo se adivinó mal, la diferencia se disuelve en 45 ms (propio) o 100 ms (los
+  demás). KOs, rondas, orbes y puntos no se adivinan nunca.
+- **Golpe con preparación** (`shared/src/balance.ts`): la patada hace daño a los 107 ms, cuando llega el pie,
+  y deja clavado al rival 4 ticks antes de lanzarlo. Esos cuadros tapan la corrección en las otras
+  pantallas. La figura (yoko geri, mawashi, etc.) la elige la simulación (`shared/src/sim/moves.ts`).
+- **Medido** (`fightsim.ts`, 5 jugadores pegándose en el piso, conexión normal): muñecos encimados en
+  0,4% de los cuadros (antes 3,4%), 10 px de diferencia típica entre pantallas (antes 37), ningún golpe
+  perdido ni repetido.
 - **Eventos.** Golpes, KOs, aterrizajes, saltos y orbes viajan en el snapshot y se reproducen
   cuando se ven, con partículas, sacudón y sonido. En V1 los invitados no veían ningún efecto.
 - **Binario.** MessagePack con jugadores como tuplas cuantizadas: un snapshot de 2 jugadores

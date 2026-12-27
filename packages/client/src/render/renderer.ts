@@ -20,6 +20,7 @@ import { drawNameTag, HILL_TARGET } from "./art/objects";
 import { HillView, OrbView, PortalView, VoidView } from "./objectsPixi";
 import { PowerFx } from "./powerFx";
 import { Camera } from "./camera";
+import { lungeFor } from "./rig";
 import { StickView, type HeadStyle } from "./stickPixi";
 import { clamp01, ease } from "./ease";
 import { hexToNum, makeDotTexture, ParticleSystem } from "./particles";
@@ -596,7 +597,7 @@ export class Renderer {
     if (!g.stick) { g.stick = new StickView(); this.playerLayer.addChild(g.stick.root); }
     const hat = view.hatFor(p.id);
     const whiten = Math.max(0, Math.min(1, (p.hitStunT - 60) / 60));
-    const rig = g.stick.draw(p, hexToNum(view.colorFor(p.id)), hat, {
+    const rig = g.stick.draw(p.attack ? { ...p, lunge: lungeFor(p, view.players) } : p, hexToNum(view.colorFor(p.id)), hat, {
       low: artCfg.low, head: this.settings.headStyle, whiten, scale: Math.min(2.5, scale * 1.25),
       alpha: fading ? Math.max(0, Math.min(1, p.deathFadeT / 420)) : 1,
     });

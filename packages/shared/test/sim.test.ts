@@ -110,7 +110,7 @@ describe("netcode helpers", () => {
     const sim = new Sim();
     const p = sim.addPlayer(3);
     p.x = 123.45; p.y = 400; p.vx = -4.3; p.vy = 7.1; p.power = { t: 5000, fuego: true, aire: true };
-    p.attack = { type: "kick", t: 120, dur: 280, hitSet: {} };
+    p.attack = { type: "kick", t: 120, dur: 280, mv: "yoko", hitSet: {} };
     const bytes = encode({ t: "s", p: [packPlayer(p, 77)] });
     const back = decode<{ p: number[][] }>(bytes);
     const np = unpackPlayer(back.p[0]);

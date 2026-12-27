@@ -1,5 +1,6 @@
 import type { AttackKind } from "../balance";
 import type { BiomeId, PowerType } from "../constants";
+import type { MoveId } from "./moves";
 
 export type Power = { t: number } & Partial<Record<PowerType, boolean>>;
 
@@ -7,6 +8,8 @@ export interface Attack {
   type: AttackKind;
   t: number;
   dur: number;
+  /** Figura del golpe (solo cambia cómo se ve). */
+  mv: MoveId;
   hitSet: Record<number, true>;
 }
 
@@ -23,6 +26,17 @@ export interface Player {
   alive: boolean;
   attack: Attack | null;
   attackCooldown: number;
+  /** Número del último golpe tirado (0..255): identifica cada golpe entre servidor y cliente. */
+  atkN: number;
+  /** Última figura tirada y cuánto queda para encadenar la siguiente (ms). */
+  mv: MoveId;
+  chainT: number;
+  /** Ticks que le quedan clavado por una patada, y el empuje que lo espera al soltarse. */
+  frz: number;
+  frzX: number;
+  frzY: number;
+  /** Ticks en los que no lo pueden volver a congelar. */
+  frzImm: number;
   input: { left: boolean; right: boolean };
   jumpEdge: boolean;
   punchEdge: boolean;
@@ -86,8 +100,8 @@ export interface MatchStats {
    llamadas eran globales y en el build online se perdían dentro del servidor. */
 export type SimEvent =
   | { k: "jump"; id: number; x: number; y: number; dbl: boolean }
-  | { k: "swing"; id: number; a: AttackKind }
-  | { k: "hit"; id: number; t: number; a: AttackKind; x: number; y: number; dir: number; dmg: number; ko: boolean }
+  | { k: "swing"; id: number; a: AttackKind; n: number }
+  | { k: "hit"; id: number; t: number; a: AttackKind; n: number; x: number; y: number; dir: number; dmg: number; ko: boolean }
   | { k: "land"; id: number; x: number; y: number; s: number }
   | { k: "ko"; id: number; x: number; y: number }
   | { k: "burn"; id: number; x: number; y: number }

@@ -4,12 +4,21 @@
    Diseño (2026-08-18): la piña es el ataque de ritmo (doble de rápida, poco empuje) y la patada
    la herramienta de espacio (empuje fuerte en parábola baja para sacar gente del borde).
      piña   11 daño / 0.19 s = 57.9 daño/s
-     patada  8 daño / 0.38 s = 21.1 daño/s */
+     patada  8 daño / 0.38 s = 21.1 daño/s
+
+   Desde 2026-12 el golpe pega cuando LLEGA el pie o el puño (`startup`), no en el cuadro en que se
+   aprieta el botón: se ve la carga, se puede esquivar y online le da a la red el tiempo que
+   necesita para que todas las pantallas muestren lo mismo. La patada además congela al golpeado
+   `freeze` ticks antes de que salga volando. */
 
 export type AttackKind = "punch" | "kick";
 
 export interface AttackDef {
   dur: number;
+  /** Desde que arranca el golpe hasta que llega el pie o el puño (ms): recién ahí hace daño. */
+  startup: number;
+  /** Ticks que el golpeado queda clavado en el lugar antes de salir volando. */
+  freeze: number;
   cooldown: number;
   damage: number;
   reach: number;
@@ -22,9 +31,13 @@ export interface AttackDef {
 }
 
 export const ATTACKS: Record<AttackKind, AttackDef> = {
-  punch: { dur: 140, cooldown: 190, damage: 11, reach: 34, kbX: 0.8, kbY: 0, hitStun: 110, hitStop: 25, trauma: 0.22, squash: 0.3 },
-  kick: { dur: 280, cooldown: 380, damage: 8, reach: 44, kbX: 15, kbY: -2.8, hitStun: 220, hitStop: 60, trauma: 0.55, squash: 0.6 },
+  punch: { dur: 140, startup: 50, freeze: 0, cooldown: 190, damage: 11, reach: 34, kbX: 0.8, kbY: 0, hitStun: 110, hitStop: 25, trauma: 0.22, squash: 0.3 },
+  kick: { dur: 280, startup: 107, freeze: 4, cooldown: 380, damage: 8, reach: 44, kbX: 15, kbY: -2.8, hitStun: 220, hitStop: 0, trauma: 0.55, squash: 0.6 },
 };
+
+/** Después de salir volando, ticks en los que otra patada empuja pero no vuelve a congelar: sin esto,
+    varios pateando en ronda dejan a uno trabado. */
+export const FREEZE_IMMUNE_TICKS = 12;
 
 /* Física del muñeco. El mundo creció 1.2x pero el muñeco no: mismo salto, misma velocidad. */
 export const PHYS = {

@@ -6,6 +6,7 @@ export * from "./world/biomes";
 export * from "./world/archetypes";
 export * from "./world/generate";
 export * from "./sim/types";
+export * from "./sim/moves";
 export * from "./sim/physics";
 export * from "./sim/sim";
 export * from "./bot/bot-ai";

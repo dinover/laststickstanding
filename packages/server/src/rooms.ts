@@ -5,8 +5,8 @@
 import crypto from "node:crypto";
 import type { WebSocket } from "ws";
 import {
-  IN_JUMP, IN_KICK, IN_LEFT, IN_PUNCH, IN_RIGHT, MAX_PLAYERS, NET_TUNING, PLAYER_COLORS, GAME_MODES, PHASES, TICK_MS,
-  Sim, cleanColor, cleanHat, cleanNick, normalizeMode, orbTuple, packPlayer,
+  IN_LEFT, IN_RIGHT, MAX_PLAYERS, NET_TUNING, PLAYER_COLORS, GAME_MODES, PHASES, TICK_MS,
+  Sim, applyInputBits, cleanColor, cleanHat, cleanNick, normalizeMode, orbTuple, packPlayer,
   type LobbyPlayer, type RoomMode, type ServerMsg, type SimEvent, type Snapshot,
 } from "@lss/shared";
 import { freeCode, send, broadcastRaw, encodeMsg } from "./util";
@@ -27,6 +27,8 @@ const MAX_QUEUE = 3;
 const REBUFFER = 2;
 const MAX_STARVE = 45;
 const MAX_QUEUE_FRAMES = 120;
+/** Teclas en cola por jugador que viajan en cada snapshot. */
+const MAX_QUEUED_SENT = 8;
 /* Colchón sobrante: la cola solo bajaba al pasar de MAX_QUEUE, así que después de cualquier tirón
    quedaba en 2–3 frames para siempre (~40 ms más de demora para todo lo que hace ese jugador,
    medido con scripts/twoview.ts). Si durante DRAIN_WINDOW ticks nunca tuvo menos de 2 frames
@@ -166,13 +168,8 @@ function inputSteps(room: Room) {
       const frame = p.queue.shift();
       if (!frame) return;
       p.ack = frame[0];
-      const b = frame[1];
-      p.held = b & (IN_LEFT | IN_RIGHT);
-      sp.input.left = !!(b & IN_LEFT);
-      sp.input.right = !!(b & IN_RIGHT);
-      if (b & IN_JUMP) sp.jumpEdge = true;
-      if (b & IN_PUNCH) sp.punchEdge = true;
-      if (b & IN_KICK) sp.kickEdge = true;
+      p.held = frame[1] & (IN_LEFT | IN_RIGHT);
+      applyInputBits(sp, frame[1]);
     },
   };
 }
@@ -232,6 +229,10 @@ export function buildSnapshot(room: Room, forceMap = false): Snapshot {
     h: sim.hill ? [Math.round(sim.hill.x * 10), Math.round(sim.hill.y * 10), sim.hill.r] : null,
     ok: Math.round(sim.orbkingTimer),
   };
+  // las teclas en cola le ahorran al cliente adivinar uno o dos ticks de cada rival
+  const queued: number[][] = [];
+  for (const p of room.players.values()) if (p.queue.length) queued.push([p.id, ...p.queue.slice(0, MAX_QUEUED_SENT).map((f) => f[1])]);
+  if (queued.length) snap.q = queued;
   if (includeMap) snap.m = sim.cloneMap();
   if (room.events.length) { snap.e = room.events; room.events = []; }
   return snap;

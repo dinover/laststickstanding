@@ -5,7 +5,7 @@
    - Sin shadowBlur: el brillo lo pone el bloom de WebGL (render/renderer.ts), que es mucho más
      barato y se ve mejor. */
 
-import { POWER_COLORS, type PowerType } from "@lss/shared";
+import { POWER_COLORS, type MoveId, type PowerType } from "@lss/shared";
 import { artCfg } from "./config";
 
 export interface RenderPlayer {
@@ -17,7 +17,8 @@ export interface RenderPlayer {
   facing: number;
   grounded: boolean;
   alive: boolean;
-  attack: { type: "punch" | "kick"; t: number; dur: number } | null;
+  /** `mv`: figura del golpe; sin ella el rig usa la básica. */
+  attack: { type: "punch" | "kick"; t: number; dur: number; mv?: MoveId } | null;
   walkCycle: number;
   idleT: number;
   squash: number;
@@ -34,6 +35,10 @@ export interface RenderPlayer {
   jumpsLeft?: number;
   /** Knockback horizontal actual (el rig nuevo lo usa para la voltereta al salir lanzado). */
   kbx?: number;
+  /** Cuánto le falta al golpe para tocar al rival (px): el cuerpo se acerca eso y vuelve. */
+  lunge?: number;
+  /** Ticks que le quedan clavado por una patada (tiembla en el lugar). */
+  frz?: number;
   isBot?: boolean;
   isHero?: boolean;
 }

@@ -353,7 +353,7 @@ export function paintStick(L: PaintLayers, p: RenderPlayer, r: Rig, colorHex: nu
 
   // cuerpo, por capas de atrás hacia adelante
   const g = L.body;
-  const toeA = toe(r.kneeA, r.footA, f, 4.2), toeB = toe(r.kneeB, r.footB, f, 4.6);
+  const toeA = toe(r.kneeA, r.footA, f, 4.2), toeB = r.toeB ?? toe(r.kneeB, r.footB, f, 4.6);
   const fistB = r.strike?.kind === "punch" ? 3.3 : 2.9;
   // brazo de atrás
   curveLimb(g, r.shoulder, 2.3, r.elbowA, 2.0, r.handA, 1.7);
@@ -375,6 +375,7 @@ export function paintStick(L: PaintLayers, p: RenderPlayer, r: Rig, colorHex: nu
   // pierna de adelante
   curveLimb(g, r.hip, 3.0, r.kneeB, 2.4, r.footB, 1.9);
   capsule(g, r.footB, 1.9, toeB, 1.6);
+  if (r.heelB) capsule(g, r.footB, 1.9, r.heelB, 1.7);
   g.fill({ color: main });
   if (fire && kicking) hotSpot(g, toeB, 2.2);
   // brazo de adelante

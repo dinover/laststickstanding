@@ -18,7 +18,9 @@ export type { HeadStyle } from "./stickPaint";
 export { mixNum } from "./stickPaint";
 
 const DEG = Math.PI / 180;
-const SMEAR_N = 10;
+const SMEAR_N = 18;
+/** Instantes de la animación que se miran para trazar la estela. */
+const SMEAR_LOOKS = 28;
 
 /* ---------------------------------------------------------------- accesorio */
 const ANIMATED_HATS = new Set(["halo", "flame", "propeller", "orbit"]);
@@ -63,7 +65,8 @@ class HatSprite {
 
 /* ---------------------------------------------------------------- estela de golpe */
 /* "Swoosh" como en los juegos de pelea: una malla (MeshSimple de Pixi) que cubre el área que barrió
-   el miembro en los últimos ~70 ms de animación. Borde exterior = trayectoria de la punta, borde
+   el miembro en los últimos ~80 ms de animación. Los puntos van parejos por distancia y no por
+   tiempo: el latigazo recorre casi todo el arco en dos cuadros y si no salía quebrado. Borde exterior = trayectoria de la punta, borde
    interior = trayectoria de la mitad del miembro. La textura se desvanece hacia lo viejo (u) y hacia
    adentro (v), con un filo brillante sobre el borde exterior. */
 let swooshTex: Texture | null = null;
@@ -215,18 +218,24 @@ export class StickView {
     if (low || !s || !p.attack || r.spin > 0) { this.smear.visible = false; return; }
     const kick = s.kind === "kick";
     const dur = p.attack.dur || (kick ? 280 : 140);
-    const span = kick ? 0.3 : 0.24;
-    const v = this.smear.vertices;
-    let len = 0, px = 0, py = 0;
-    for (let i = 0; i < SMEAR_N; i++) {
-      const u = Math.max(0.06, s.progress - span * (1 - i / (SMEAR_N - 1)));
-      const q = i === SMEAR_N - 1 ? r : solveRig({ ...p, attack: { ...p.attack, t: dur * (1 - u) } }, null, false, this.state.kickVar);
-      const root = kick ? q.hip : q.shoulder, tip = kick ? q.footB : q.handB;
-      const k = kick ? 0.42 : 0.55;
-      v[i * 4] = tip.x; v[i * 4 + 1] = tip.y;
-      v[i * 4 + 2] = root.x + (tip.x - root.x) * k; v[i * 4 + 3] = root.y + (tip.y - root.y) * k;
-      if (i) len += Math.hypot(tip.x - px, tip.y - py);
-      px = tip.x; py = tip.y;
+    const now = 1 - p.attack.t / dur, span = kick ? 0.3 : 0.28;
+    // por dónde pasaron la punta y la raíz del miembro
+    const path: number[][] = [], along = [0];
+    for (let i = 0; i < SMEAR_LOOKS; i++) {
+      const u = Math.max(0.06, now - span * (1 - i / (SMEAR_LOOKS - 1)));
+      const q = i === SMEAR_LOOKS - 1 ? r : solveRig({ ...p, lunge: this.state.lunge, attack: { ...p.attack, t: dur * (1 - u) } }, null, low);
+      const root = kick ? q.hip : q.shoulder, tip = q.strike?.tip ?? (kick ? q.footB : q.handB);
+      path.push([tip.x, tip.y, root.x, root.y]);
+      if (i) along.push(along[i - 1] + Math.hypot(tip.x - path[i - 1][0], tip.y - path[i - 1][1]));
+    }
+    const len = along[SMEAR_LOOKS - 1], v = this.smear.vertices, k = kick ? 0.42 : 0.55;
+    for (let i = 0, n = 0; i < SMEAR_N; i++) {
+      const d = (len * i) / (SMEAR_N - 1);
+      while (n < SMEAR_LOOKS - 2 && along[n + 1] < d) n++;
+      const step = along[n + 1] - along[n], g = step > 0 ? Math.min(1, (d - along[n]) / step) : 0;
+      const [x, y, rx, ry] = path[n].map((c, m) => c + (path[n + 1][m] - c) * g);
+      v[i * 4] = x; v[i * 4 + 1] = y;
+      v[i * 4 + 2] = rx + (x - rx) * k; v[i * 4 + 3] = ry + (y - ry) * k;
     }
     this.smear.visible = len > 4;
     this.smear.tint = mixNum(color, 0xffffff, 0.2);

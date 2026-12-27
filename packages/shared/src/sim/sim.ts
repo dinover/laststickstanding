@@ -1,9 +1,10 @@
-import { ATTACKS, MODES_TUNING, PHYS, POWERS, STORY_BALANCE, type AttackDef, type AttackKind } from "../balance";
+import { ATTACKS, FREEZE_IMMUNE_TICKS, MODES_TUNING, PHYS, POWERS, STORY_BALANCE, type AttackDef, type AttackKind } from "../balance";
 import { POWER_TYPES, type InputKey, type PowerType } from "../constants";
 import { clamp } from "../rng";
 import { getBiome } from "../world/biomes";
 import { checkHazards, cloneMap, generateMap, makeStartMap } from "../world/generate";
 import type { MapDef, Platform, Hazard } from "../world/types";
+import { CHAIN_MS, pickMove, STRIKE } from "./moves";
 import { applyMoveInput, collidePlatforms, integrateBody, resolveBodyCollisions, tickMoveTimers } from "./physics";
 import type {
   GameMode, Hill, MatchStats, Orb, Phase, PhaseInfo, Player, RoundsMode, SimEvent, StartOptions, WorldObject,
@@ -23,7 +24,8 @@ export function newPlayer(id: number): Player {
     id,
     x: 100 + Math.random() * (W - 200), y: -40, vx: 0, vy: 0, kbx: 0,
     grounded: false, facing: 1, hp: 100, alive: true,
-    attack: null, attackCooldown: 0,
+    attack: null, attackCooldown: 0, atkN: 0, mv: "tsuki", chainT: 0,
+    frz: 0, frzX: 0, frzY: 0, frzImm: 0,
     input: { left: false, right: false },
     jumpEdge: false, punchEdge: false, kickEdge: false,
     walkCycle: 0, idleT: Math.random() * 10, squash: 0,
@@ -72,6 +74,8 @@ export class Sim {
   voidHole: WorldObject | null = null;
   /** Ticks simulados desde que se creó la instancia (lo usa la red como reloj). */
   tick = 0;
+  /** Copia de una partida que manda el servidor: mueve y golpea, pero no decide KOs ni reapariciones. */
+  private replica = false;
 
   private forcedArchetype: string | null = null;
   private forcedBiome: string | null = null;
@@ -158,6 +162,7 @@ export class Sim {
   private resetCombatState(p: Player): void {
     p.vx = 0; p.vy = 0; p.kbx = 0; p.hp = this.maxHpFor(p);
     p.attack = null; p.attackCooldown = 0;
+    p.frz = 0; p.frzX = 0; p.frzY = 0; p.frzImm = 0; p.chainT = 0;
     p.power = null; p.burnT = 0; p.burnTickT = 0; p.burnFlashT = 0; p.slowT = 0;
     p.jumpsLeft = PHYS.MAX_JUMPS; p.jumpBufT = 0;
   }
@@ -227,6 +232,7 @@ export class Sim {
   }
 
   private respawnPlayer(p: Player): void {
+    if (this.replica) return;
     const plats = this.currentMap.platforms;
     const plat = plats[Math.floor(Math.random() * plats.length)];
     p.x = this.computeSpawnX(plat, this.currentMap.hazards);
@@ -238,7 +244,7 @@ export class Sim {
   }
 
   private eliminate(p: Player): void {
-    if (!p.alive) return;
+    if (!p.alive || this.replica) return;
     if (this.matchStats[p.id]) this.matchStats[p.id].falls++;
     this.emit({ k: "ko", id: p.id, x: p.x, y: Math.min(p.y, H + 20) - 24 });
 
@@ -419,9 +425,15 @@ export class Sim {
       if (p.deathFadeT > 0) p.deathFadeT = Math.max(0, p.deathFadeT - dt);
       return;
     }
+    if (p.frz > 0) { this.stepFrozen(p, dt, damageEnabled); return; }
+    if (p.frzImm > 0) p.frzImm--;
     const dtScale = dt / (1000 / 60);
 
+    /* Un golpe sale para donde se tiró: mientras dura se puede caminar para el otro lado, pero no
+       darse vuelta. Si no, la patada giraba en el aire y le pegaba a alguien que tenías atrás. */
+    const facing = p.facing;
     const jump = applyMoveInput(p);
+    if (p.attack) p.facing = facing;
     if (jump.jumped) {
       p.jumpAnticT = 90;
       this.emit({ k: "jump", id: p.id, x: p.x, y: p.y, dbl: jump.dbl });
@@ -430,13 +442,17 @@ export class Sim {
     if ((p.punchEdge || p.kickEdge) && p.attackCooldown <= 0) {
       const type: AttackKind = p.kickEdge ? "kick" : "punch";
       const def = this.attacks[type];
-      p.attack = { type, t: def.dur, dur: def.dur, hitSet: {} };
+      if (p.hitStunT <= 0 && p.input.left !== p.input.right) p.facing = p.input.left ? -1 : 1;
+      p.mv = pickMove(p, type);
+      p.chainT = CHAIN_MS[type];
+      p.attack = { type, t: def.dur, dur: def.dur, mv: p.mv, hitSet: {} };
+      p.atkN = (p.atkN + 1) & 255;
       let cdMult = p.power && p.power.aire ? PHYS.AIR_COOLDOWN_MULT : 1;
       if (p.isBot) cdMult *= STORY_BALANCE.NPC_ATTACK_COOLDOWN_MULT;
       p.attackCooldown = def.cooldown * cdMult;
       const st = this.matchStats[p.id];
       if (st) st[type === "kick" ? "kicks" : "punches"]++;
-      this.emit({ k: "swing", id: p.id, a: type });
+      this.emit({ k: "swing", id: p.id, a: type, n: p.atkN });
     }
     p.punchEdge = false;
     p.kickEdge = false;
@@ -480,17 +496,38 @@ export class Sim {
 
     if (damageEnabled && p.alive && checkHazards(p, this.currentMap, PW)) this.eliminate(p);
 
+    this.stepAttack(p, dt, damageEnabled);
+  }
+
+  private stepAttack(p: Player, dt: number, damageEnabled: boolean): void {
     if (p.attack) {
       p.attack.t -= dt;
       if (damageEnabled) this.resolveAttack(p);
       if (p.attack && p.attack.t <= 0) p.attack = null;
     }
     if (p.attackCooldown > 0) p.attackCooldown -= dt;
+    if (p.chainT > 0) p.chainT = Math.max(0, p.chainT - dt);
+  }
+
+  /* Recién pateado: queda clavado unos ticks (se ve el impacto) y después sale volando. El golpe que
+     él mismo venía tirando sigue y puede pegar; lo que apriete mientras tanto queda guardado para
+     cuando se suelta. */
+  private stepFrozen(p: Player, dt: number, damageEnabled: boolean): void {
+    p.idleT += dt * 0.001;
+    if (--p.frz <= 0) {
+      p.kbx = (p.kbx || 0) + p.frzX;
+      p.vy += p.frzY;
+      if (p.frzY < 0) p.grounded = false;
+      p.frz = 0; p.frzX = 0; p.frzY = 0;
+      p.frzImm = FREEZE_IMMUNE_TICKS;
+    }
+    this.stepAttack(p, dt, damageEnabled);
   }
 
   private resolveAttack(p: Player): void {
     const attack = p.attack!;
     const atk = this.attacks[attack.type];
+    if (attack.dur - attack.t < atk.startup - 0.6) return; // el pie todavía no llegó
     for (const oid of this.roster) {
       if (oid === p.id) continue;
       const o = this.players[oid];
@@ -511,15 +548,24 @@ export class Sim {
       if (this.matchStats[oid]) this.matchStats[oid].hitsTaken++;
       if (p.power && p.power.fuego) { o.burnT = POWERS.BURN_MS; o.burnTickT = POWERS.BURN_TICK_MS; o.burnFlashT = 220; }
       if (p.power && p.power.hielo) o.slowT = POWERS.SLOW_MS;
-      o.kbx = (o.kbx || 0) + p.facing * atk.kbX;
-      o.vy += atk.kbY;
-      if (atk.kbY < 0) o.grounded = false;
+      if (atk.freeze > 0 && (o.frz > 0 || o.frzImm <= 0)) {
+        // si ya estaba clavado, el empuje se suma pero no se alarga la espera
+        if (o.frz <= 0) o.frz = atk.freeze;
+        o.frzX += p.facing * atk.kbX;
+        o.frzY = Math.min(o.frzY, atk.kbY);
+      } else {
+        o.kbx = (o.kbx || 0) + p.facing * atk.kbX;
+        o.vy += atk.kbY;
+        if (atk.kbY < 0) o.grounded = false;
+      }
       o.squash = Math.max(o.squash || 0, atk.squash);
       p.squash = Math.max(p.squash || 0, 0.2);
-      o.hitStunT = atk.hitStun;
+      o.hitStunT = o.frz > 0 ? Math.max(o.hitStunT, atk.hitStun) : atk.hitStun;
       o.hitDir = p.facing;
       const ko = o.hp <= 0;
-      this.emit({ k: "hit", id: p.id, t: oid, a: attack.type, x: o.x, y: o.y - 14, dir: p.facing, dmg, ko });
+      // el impacto se ve donde llega el pie o el puño, sobre el cuerpo del que lo recibe
+      const at = Math.max(o.y - 54, Math.min(o.y - 6, p.y + STRIKE[attack.mv].y));
+      this.emit({ k: "hit", id: p.id, t: oid, a: attack.type, n: p.atkN, x: o.x - p.facing * 5, y: at, dir: p.facing, dmg, ko });
       if (ko) this.eliminate(o);
     }
   }
@@ -620,6 +666,21 @@ export class Sim {
       this.phaseTimer -= dt;
       if (this.phaseTimer <= 0) this.nextRound();
     }
+  }
+
+  /**
+   * Un tick de la copia del cliente online (rollback): movimiento, golpes y choques de TODOS, con las
+   * mismas reglas que el servidor. KOs, reapariciones, orbes, colina, puntos y rondas no se
+   * adivinan: llegan con el próximo snapshot.
+   */
+  stepReplica(dt: number): void {
+    this.replica = true;
+    const damageEnabled = this.phase === "fight";
+    for (const id of this.roster) {
+      const p = this.players[id];
+      if (p) this.stepPlayer(p, dt, damageEnabled);
+    }
+    this.resolvePlayerCollisions(this.roster);
   }
 
   /** Ids que se dibujan/simulan en la fase actual. */

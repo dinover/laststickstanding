@@ -2,7 +2,7 @@
    objetos del mundo, lado a lado, con el renderer real. Sirve para evaluar y comparar el arte sin
    tener que provocar cada situación jugando. Los estados son guionados, no simulados. */
 
-import { BIOME_IDS, POWER_TYPES, type BiomeId, type InputKey, type MapDef } from "@lss/shared";
+import { BIOME_IDS, POWER_TYPES, type BiomeId, type InputKey, type MapDef, type MoveId } from "@lss/shared";
 import type { Session } from "../session";
 import type { Engine } from "../engine";
 import type { Slot } from "../input";
@@ -12,6 +12,10 @@ import type { RenderPlayer } from "../../render/art/stickman";
 const COLORS = ["#35f0e0", "#ff2e88", "#9dff4f", "#ffc247", "#7b6cff", "#4fd2ff", "#ff7a3d", "#eef2ff"];
 const HATS = ["none", "crown", "tophat", "cowboy", "halo", "horns", "propeller", "orbit"];
 const ROW_Y = [250, 440, 610];
+
+/** Los golpes del piso, en el orden en que se encadenan. */
+const PUNCHES: MoveId[] = ["tsuki", "shotei", "shuto"];
+const KICKS: MoveId[] = ["yoko", "mawashi", "ushiro", "barrida"];
 
 const id17 = (id: number) => id * 1.7;
 
@@ -90,8 +94,8 @@ export class LabSession implements Session {
     // fila 1: movimiento
     const idle = base(0, col(0), r0); players.push(idle); L.push({ x: col(0), y: r0, text: "quieto" });
     const run = base(1, col(1), r0); run.vx = 4.3; run.walkCycle = this.cycle(294); players.push(run); L.push({ x: col(1), y: r0, text: "correr" });
-    const punch = base(2, col(2), r0); const pp = t % 520; punch.attack = pp < 140 ? { type: "punch", t: 140 - pp, dur: 140 } : null; players.push(punch); L.push({ x: col(2), y: r0, text: "piña" });
-    const kick = base(3, col(3), r0); const kp = t % 700; kick.attack = kp < 280 ? { type: "kick", t: 280 - kp, dur: 280 } : null; players.push(kick); L.push({ x: col(3), y: r0, text: "patada" });
+    const punch = base(2, col(2), r0); const pp = t % 520; punch.attack = pp < 140 ? { type: "punch", t: 140 - pp, dur: 140, mv: PUNCHES[Math.floor(t / 520) % 3] } : null; players.push(punch); L.push({ x: col(2), y: r0, text: "piña" });
+    const kick = base(3, col(3), r0); const kp = t % 700; kick.attack = kp < 280 ? { type: "kick", t: 280 - kp, dur: 280, mv: KICKS[Math.floor(t / 700) % 4] } : null; players.push(kick); L.push({ x: col(3), y: r0, text: "patada" });
     // salto: parábola real (vy de -20.5 con gravedad asimétrica, aproximada)
     const jp = (t % 1500) / 1500;
     const jump = base(4, col(4), r0);

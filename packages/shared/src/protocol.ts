@@ -7,6 +7,7 @@
 
 import { Packr } from "msgpackr";
 import { INPUT_KEYS, POWER_TYPES } from "./constants";
+import { MOVE_IDS, type MoveId } from "./sim/moves";
 import type { GameMode, Phase, Player, SimEvent } from "./sim/types";
 import type { MapDef } from "./world/types";
 
@@ -29,6 +30,15 @@ export const IN_LEFT = 1, IN_RIGHT = 2, IN_JUMP = 4, IN_PUNCH = 8, IN_KICK = 16;
 export interface InputFrame {
   seq: number;
   bits: number;
+}
+
+/** Aplica un frame de input a un jugador (el servidor y la copia del cliente usan esto mismo). */
+export function applyInputBits(p: Player, bits: number): void {
+  p.input.left = !!(bits & IN_LEFT);
+  p.input.right = !!(bits & IN_RIGHT);
+  if (bits & IN_JUMP) p.jumpEdge = true;
+  if (bits & IN_PUNCH) p.punchEdge = true;
+  if (bits & IN_KICK) p.kickEdge = true;
 }
 
 /* ---------------------------------------------------------------- cliente → servidor */
@@ -91,19 +101,26 @@ export type ServerMsg =
   | { t: "padHostBack" };
 
 /* ---------------------------------------------------------------- ritmo de red */
-/* Lo que tarda en verse en otra pantalla lo que hace un jugador es, sobre todo, la espera hasta el
-   próximo snapshot más el buffer de interpolación del que mira. Con snapshots a 30 Hz el buffer
-   tenía que cubrir 33 ms entre paquetes y estaba fijo en ≥100 ms: con dos ventanas lado a lado
-   un muñeco se movía ~150 ms después que en la otra (medido con scripts/twoview.ts). A 60 Hz los
-   paquetes siguen siendo de unos pocos cientos de bytes. */
+/* Rollback (ver game/sessions/online.ts). El cliente corre la partida entera; la ida y vuelta al
+   servidor se reparte en dos: los primeros ticks se cubren esperando un poquito tu propia tecla
+   (DELAY) y el resto adivinando y corrigiendo. Más espera = controles más lentos pero menos
+   correcciones; por eso se ajusta sola a cada conexión. Valores medidos con scripts/fightsim.ts. */
 export const NET_TUNING = {
   /** Cada cuántos ticks de simulación sale un snapshot (1 = 60 Hz). */
   SNAPSHOT_EVERY: 1,
-  /** Intervalo entre snapshots, en ms. */
-  SNAP_INTERVAL_MS: 1000 / 60,
-  /** Piso del buffer de interpolación: ~3 snapshots. Crece solo si la conexión tiene variación. */
-  INTERP_MIN_MS: 50,
-  INTERP_MAX_MS: 260,
+  /** Ticks que esperan tus propias teclas antes de aplicarse en tu pantalla. */
+  DELAY_MIN: 2,
+  DELAY_MAX: 6,
+  /** Ticks de adivinanza que se toleran antes de sumar espera. */
+  PREDICT_TARGET: 4,
+  /** Con la conexión cortada, cuántos ticks se sigue adivinando antes de frenar la pantalla. */
+  PREDICT_MAX: 15,
+  /** Margen (px por tick adivinado) para dar por seguro un golpe y mostrar su efecto en el acto. */
+  HIT_MARGIN_X: 3,
+  HIT_MARGIN_Y: 6,
+  /** En cuánto se disuelve una corrección (ms): el propio y los demás. */
+  SMOOTH_ME_MS: 45,
+  SMOOTH_OTHERS_MS: 100,
 } as const;
 
 /* ---------------------------------------------------------------- snapshot */
@@ -119,12 +136,21 @@ export interface NetPlayer {
   hitStunT: number; hitDir: number; jumpAnticT: number; deathFadeT: number;
   power: Player["power"];
   burnT: number; burnFlashT: number; slowT: number;
-  attack: { type: "punch" | "kick"; t: number; dur: number } | null;
+  attack: { type: "punch" | "kick"; t: number; dur: number; mv: MoveId } | null;
   jumpsLeft: number; attackCooldown: number; jumpBufT: number;
   /** Hay un salto pendiente para el próximo paso (salto guardado que se dispara al aterrizar). */
   jumpEdge: boolean;
   /** Último frame de input de ESTE jugador que el servidor ya aplicó (para reconciliar). */
   ack: number;
+  burnTickT: number;
+  /** Teclas que tiene apretadas y golpes guardados (los que pidió estando clavado). */
+  input: { left: boolean; right: boolean };
+  punchEdge: boolean; kickEdge: boolean;
+  atkN: number;
+  mv: MoveId; chainT: number;
+  /** A quiénes ya les pegó el golpe en curso (máscara de ids). */
+  hits: number;
+  frz: number; frzX: number; frzY: number; frzImm: number;
 }
 
 export type PlayerTuple = number[];
@@ -141,9 +167,13 @@ export function packPlayer(p: Player, ack: number): PlayerTuple {
   // salto pendiente: pedido en el aire y guardado para el paso siguiente al aterrizar. Si no viaja,
   // el cliente lo pierde al reconciliar y el muñeco propio da un tirón de ~100 px.
   if (p.jumpEdge) flags |= 32;
+  if (p.punchEdge) flags |= 64;
+  if (p.kickEdge) flags |= 128;
   let pBits = 0;
   if (p.power) POWER_TYPES.forEach((k, i) => { if (p.power![k]) pBits |= 1 << i; });
   const atk = p.attack;
+  let hits = 0;
+  if (atk) for (const id in atk.hitSet) hits |= 1 << Number(id);
   return [
     p.id, q(p.x, 10), q(p.y, 10), q(p.vx, 100), q(p.vy, 100), q(p.kbx, 100), flags, Math.round(p.hp),
     q(p.walkCycle, 1000), q(p.idleT, 100), q(p.squash, 1000), Math.round(p.hitStunT), p.hitDir > 0 ? 1 : -1,
@@ -151,11 +181,14 @@ export function packPlayer(p: Player, ack: number): PlayerTuple {
     Math.round(p.burnT), Math.round(p.burnFlashT), Math.round(p.slowT),
     atk ? (atk.type === "punch" ? 1 : 2) : 0, atk ? Math.round(atk.t) : 0, atk ? atk.dur : 0,
     p.jumpsLeft, ack, Math.round(p.attackCooldown), Math.round(p.jumpBufT),
+    // de acá en adelante, lo que hace falta para que el cliente pueda seguir la partida solo
+    Math.round(p.burnTickT), (p.input.left ? 1 : 0) | (p.input.right ? 2 : 0), p.atkN, hits,
+    p.frz, q(p.frzX, 100), q(p.frzY, 100), p.frzImm, MOVE_IDS.indexOf(p.mv), Math.round(p.chainT),
   ];
 }
 
 export function unpackPlayer(t: PlayerTuple): NetPlayer {
-  const flags = t[6], pBits = t[15];
+  const flags = t[6], pBits = t[15], mv = MOVE_IDS[t[35]] || "tsuki";
   let power: Player["power"] = null;
   if (pBits) {
     power = { t: t[16] };
@@ -166,9 +199,22 @@ export function unpackPlayer(t: PlayerTuple): NetPlayer {
     alive: !!(flags & 1), grounded: !!(flags & 2), facing: flags & 4 ? 1 : -1, isBot: !!(flags & 8), isHero: !!(flags & 16), jumpEdge: !!(flags & 32),
     hp: t[7], walkCycle: t[8] / 1000, idleT: t[9] / 100, squash: t[10] / 1000, hitStunT: t[11], hitDir: t[12],
     jumpAnticT: t[13], deathFadeT: t[14], power, burnT: t[17], burnFlashT: t[18], slowT: t[19],
-    attack: t[20] ? { type: t[20] === 1 ? "punch" : "kick", t: t[21], dur: t[22] } : null,
+    attack: t[20] ? { type: t[20] === 1 ? "punch" : "kick", t: t[21], dur: t[22], mv } : null,
     jumpsLeft: t[23], ack: t[24], attackCooldown: t[25], jumpBufT: t[26],
+    burnTickT: t[27], input: { left: !!(t[28] & 1), right: !!(t[28] & 2) }, punchEdge: !!(flags & 64), kickEdge: !!(flags & 128),
+    atkN: t[29], hits: t[30], frz: t[31], frzX: t[32] / 100, frzY: t[33] / 100, frzImm: t[34], mv, chainT: t[36],
   };
+}
+
+/** Pisa el jugador de una Sim con el estado que mandó el servidor. */
+export function restorePlayer(p: Player, np: NetPlayer): void {
+  const { ack: _ack, hits, attack, ...rest } = np;
+  Object.assign(p, rest);
+  p.attack = null;
+  if (attack) {
+    p.attack = { ...attack, hitSet: {} };
+    for (let id = 0; hits >> id; id++) if (hits & (1 << id)) p.attack.hitSet[id] = true;
+  }
 }
 
 export interface Snapshot {
@@ -182,6 +228,8 @@ export interface Snapshot {
   ro: number[];
   sc: [number, number][];
   p: PlayerTuple[];
+  /** Teclas que ya llegaron al servidor pero todavía no aplicó: [id, bits del próximo tick, ...]. */
+  q?: number[][];
   o: [number, number, number, number] | null;
   h: [number, number, number] | null;
   ok: number;
